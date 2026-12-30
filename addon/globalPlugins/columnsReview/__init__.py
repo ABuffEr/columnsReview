@@ -242,7 +242,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		# We cannot iterate through original set of instances
 		# since it may be mutated during iteration when new objects are created as a result of focus events.
 		for inst in CRList._instances.copy():
-			inst.bindCRGestures(reinitializeObj=True)
+			inst.bindCRGestures(reinitializeObj=True, onlyIfChanged=True)
 
 
 class CRList(object):
@@ -255,6 +255,7 @@ class CRList(object):
 	scriptCategory = _("{name} (DO NOT EDIT!)").format(name=addonHandler.getCodeAddon().manifest["summary"])
 
 	_instances = weakref.WeakSet()
+	_lastBoundGestureState = None
 	# the variable representing tens
 	# of current interval (except the last column,
 	# for which it's tens+1)
@@ -288,14 +289,7 @@ class CRList(object):
 		super(CRList, self).event_focusEntered()
 		self.bindCRGestures()
 
-	def bindCRGestures(self, reinitializeObj=False):
-		if reinitializeObj:
-			self.clearGestureBindings()
-		# find gestures
-		self.bindGesture("kb:NVDA+control+f", "find")
-		self.bindGesture("kb:NVDA+f3", "findNext")
-		self.bindGesture("kb:NVDA+shift+f3", "findPrevious")
-		# other useful gesture to remap
+	def _getGestureBindingState(self):
 		scriptMap = {
 			# for color reporting
 			getattr(
@@ -307,16 +301,37 @@ class CRList(object):
 			commands.script_reportCurrentSelection: "reportCurrentSelection",
 		}
 		# for say all - bind only if it is actually supported
-		if utils._RowsReader.isSupported():
+		sayAllSupported = utils._RowsReader.isSupported()
+		if sayAllSupported:
 			scriptMap[commands.script_sayAll] = "readListItems"
-		scriptFuncs = scriptMap.keys()
-		scriptGesturesMap = getScriptGestures(*scriptFuncs)
-		for scriptFunc, gestures in scriptGesturesMap.items():
-			for gesture in gestures:
-				self.bindGesture(gesture, scriptMap[scriptFunc])
+		scriptGesturesMap = getScriptGestures(*scriptMap.keys())
 		confFromObj = configManager.ConfigFromObject(self)
 		numpadUsedForColumnNav = confFromObj.numpadUsedForColumnsNavigation
 		enabledModifiers = confFromObj.enabledModifiers
+		nextColumnsGroupKey = confFromObj.nextColumnsGroupKey
+		state = (
+			numpadUsedForColumnNav,
+			enabledModifiers,
+			nextColumnsGroupKey,
+			sayAllSupported,
+			tuple((fn, tuple(g)) for fn, g in scriptGesturesMap.items()),
+		)
+		return state, scriptMap, scriptGesturesMap
+
+	def bindCRGestures(self, reinitializeObj=False, onlyIfChanged=False):
+		state, scriptMap, scriptGesturesMap = self._getGestureBindingState()
+		if onlyIfChanged and self._lastBoundGestureState == state:
+			return
+		numpadUsedForColumnNav, enabledModifiers, nextColumnsGroupKey, _sayAllSupported, _gestures = state
+		if reinitializeObj:
+			self.clearGestureBindings()
+		# find gestures
+		self.bindGesture("kb:NVDA+control+f", "find")
+		self.bindGesture("kb:NVDA+f3", "findNext")
+		self.bindGesture("kb:NVDA+shift+f3", "findPrevious")
+		for scriptFunc, gestures in scriptGesturesMap.items():
+			for gesture in gestures:
+				self.bindGesture(gesture, scriptMap[scriptFunc])
 		# a string useful for defining gestures
 		nk = "numpad" if numpadUsedForColumnNav else ""
 		# bind gestures from 1 to 9
@@ -335,11 +350,12 @@ class CRList(object):
 			# do same things for no numpad case
 			self.bindGesture("kb:{0}+0".format(enabledModifiers), "readColumn")
 			self.bindGesture(
-				"kb:{0}+{1}".format(enabledModifiers, confFromObj.nextColumnsGroupKey),
+				"kb:{0}+{1}".format(enabledModifiers, nextColumnsGroupKey),
 				"changeInterval",
 			)
 			self.bindGesture("kb:{0}+delete".format(enabledModifiers), "itemInfo")
 			self.bindGesture("kb:{0}+enter".format(enabledModifiers), "manageHeaders")
+		self._lastBoundGestureState = state
 
 	def getColumnData(self, colNumber):
 		"""Returs information about the column at the index given as  parameter.
@@ -735,6 +751,7 @@ class CRList(object):
 		self.reportEmpty()
 
 	def bindGesturesForEmpty(self):
+		self._lastBoundGestureState = None
 		# bind gestures to report empty
 		for item in ["Up", "Down", "Left", "Right"]:
 			self.bindGesture("kb:{0}Arrow".format(item), "reportEmpty")
